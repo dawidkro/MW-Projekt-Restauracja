@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS orders (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    status VARCHAR(32) NOT NULL DEFAULT 'nowe'
+    status VARCHAR(32) NOT NULL DEFAULT 'nieprzypisane',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS order_items (
@@ -18,7 +19,7 @@ CREATE TABLE IF NOT EXISTS menu (
     UNIQUE KEY menu_category_name (category, name)
 ) ENGINE=InnoDB;
 
-INSERT INTO orders (status) VALUES ('nowe');
+INSERT INTO orders (status) VALUES ('nieprzypisane');
 SET @initial_order_id = LAST_INSERT_ID();
 
 INSERT INTO order_items (order_id, name, qty) VALUES

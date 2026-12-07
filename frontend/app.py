@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 
 import requests
 import streamlit as st
@@ -6,6 +7,12 @@ import streamlit as st
 BACKEND = os.getenv("BACKEND_URL", "http://localhost:8000")  
 API_MENU = BACKEND + "/api/menu"
 API_ORDERS = BACKEND + "/api/orders"
+ORDER_STATUSES = ("nieprzypisane", "w toku", "zakończone")
+STATUS_LABELS = {
+    "nieprzypisane": "Nieprzypisane",
+    "w toku": "W toku",
+    "zakończone": "Zakończone",
+}
 
 
 def wyslij(metoda, url, dane=None):
@@ -15,6 +22,18 @@ def wyslij(metoda, url, dane=None):
         st.error(f"Brak połączenia z backendem ({url})")
         st.stop()
 
+
+def zmien_status(order_id, status):
+    odpowiedz = wyslij(
+        "PATCH",
+        f"{API_ORDERS}/{order_id}/status",
+        {"status": status},
+    )
+    if odpowiedz.status_code == 200:
+        st.rerun()
+    st.error(f"Nie udało się zmienić statusu zamówienia ({odpowiedz.status_code}).")
+
+
 widok = st.sidebar.radio("Widok", ["Obsługa", "Kuchnia"], horizontal=True)
 
 if widok == "Kuchnia":
@@ -22,19 +41,43 @@ if widok == "Kuchnia":
 
     @st.fragment(run_every="3s")
     def zamowienia():
-        lista = wyslij("GET", API_ORDERS).json() 
-        if not lista:
-            st.info("Brak zamówień.")
+        odpowiedz = wyslij("GET", API_ORDERS)
+        if not odpowiedz.ok:
+            st.error(f"Nie udało się pobrać zamówień ({odpowiedz.status_code}).")
             return
-        for zam in lista:
-            with st.container(border=True):
-                st.subheader(f"Zamówienie nr {zam['id']}")
-                st.caption(f"Status: {zam['status']}")
-                for pozycja in zam["items"]:
-                    st.write(f"{pozycja['qty']}× {pozycja['name']}")
-                if st.button("Usuń", key=f"usun-{zam['id']}"):
-                    wyslij("DELETE", f"{API_ORDERS}/{zam['id']}")
-                    st.rerun()
+
+        lista = odpowiedz.json()
+        kolumny = st.columns(len(ORDER_STATUSES))
+        for indeks, (kolumna, status) in enumerate(zip(kolumny, ORDER_STATUSES)):
+            with kolumna:
+                st.subheader(STATUS_LABELS[status])
+                zamowienia_statusu = [zam for zam in lista if zam["status"] == status]
+                if not zamowienia_statusu:
+                    st.caption("Brak zamówień")
+
+                for zam in zamowienia_statusu:
+                    with st.container(border=True):
+                        st.markdown(f"**Zamówienie nr {zam['id']}**")
+                        zlozono = datetime.fromisoformat(zam["created_at"])
+                        st.caption(f"Złożono: {zlozono:%d.%m.%Y %H:%M}")
+                        for pozycja in zam["items"]:
+                            st.write(f"{pozycja['qty']}× {pozycja['name']}")
+
+                        lewo, prawo = st.columns(2)
+                        if lewo.button(
+                            "←",
+                            key=f"w-lewo-{zam['id']}",
+                            disabled=indeks == 0,
+                            use_container_width=True,
+                        ):
+                            zmien_status(zam["id"], ORDER_STATUSES[indeks - 1])
+                        if prawo.button(
+                            "→",
+                            key=f"w-prawo-{zam['id']}",
+                            disabled=indeks == len(ORDER_STATUSES) - 1,
+                            use_container_width=True,
+                        ):
+                            zmien_status(zam["id"], ORDER_STATUSES[indeks + 1])
 
     zamowienia()
     st.stop()  

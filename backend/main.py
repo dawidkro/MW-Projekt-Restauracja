@@ -1,4 +1,8 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
 from dotenv import load_dotenv
+from typing import Literal
 
 load_dotenv()  
 
@@ -7,6 +11,8 @@ import pymysql
 from pymysql.cursors import DictCursor
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
+OrderStatus = Literal["nieprzypisane", "w toku", "zakończone"]
 
 
 def connect():
@@ -25,6 +31,32 @@ def get_db():
     conn = connect()
     try:
         yield conn
+    finally:
+        conn.close()
+
+
+def migrate_orders():
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SHOW COLUMNS FROM orders LIKE 'created_at'")
+            if cur.fetchone() is None:
+                cur.execute(
+                    "ALTER TABLE orders "
+                    "ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP"
+                )
+            cur.execute(
+                "UPDATE orders SET status = %s WHERE status = %s",
+                ("nieprzypisane", "nowe"),
+            )
+            cur.execute("SHOW COLUMNS FROM orders LIKE 'status'")
+            status_column = cur.fetchone()
+            if status_column["Default"] != "nieprzypisane":
+                cur.execute(
+                    "ALTER TABLE orders "
+                    "ALTER COLUMN status SET DEFAULT 'nieprzypisane'"
+                )
+        conn.commit()
     finally:
         conn.close()
 
@@ -52,10 +84,30 @@ class OrderIn(BaseModel):
 class OrderOut(BaseModel):
     id: int
     items: list[OrderItem]
-    status: str
+    status: OrderStatus
+    created_at: datetime
 
 
-app = FastAPI(docs_url="/api/docs", openapi_url="/api/openapi.json")
+class OrderStatusUpdate(BaseModel):
+    status: OrderStatus
+
+
+class OrderStatusOut(BaseModel):
+    id: int
+    status: OrderStatus
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    migrate_orders()
+    yield
+
+
+app = FastAPI(
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
 
 
 @app.get("/health")
@@ -81,8 +133,13 @@ def create_order(order: OrderIn, conn=Depends(get_db)):
             if cur.fetchone() is None:
                 raise HTTPException(status_code=400, detail=f"Nie ma w menu: {item.name}")
 
-        cur.execute("INSERT INTO orders (status) VALUES (%s)", ("nowe",))
+        cur.execute(
+            "INSERT INTO orders (status) VALUES (%s)",
+            ("nieprzypisane",),
+        )
         order_id = cur.lastrowid
+        cur.execute("SELECT created_at FROM orders WHERE id = %s", (order_id,))
+        created_at = cur.fetchone()["created_at"]
         cur.executemany(
             "INSERT INTO order_items (order_id, name, qty) VALUES (%s, %s, %s)",
             [(order_id, i.name, i.qty) for i in order.items],
@@ -92,14 +149,15 @@ def create_order(order: OrderIn, conn=Depends(get_db)):
     return {
         "id": order_id,
         "items": [i.model_dump() for i in order.items],
-        "status": "nowe",
+        "status": "nieprzypisane",
+        "created_at": created_at,
     }
 
 
 @app.get("/api/orders", response_model=list[OrderOut])
 def list_orders(conn=Depends(get_db)):
     with conn.cursor() as cur:
-        cur.execute("SELECT id, status FROM orders ORDER BY id")
+        cur.execute("SELECT id, status, created_at FROM orders ORDER BY id")
         orders = cur.fetchall()
 
         cur.execute("SELECT order_id, name, qty FROM order_items ORDER BY id")
@@ -109,13 +167,24 @@ def list_orders(conn=Depends(get_db)):
     for it in items:
         by_order[it["order_id"]].append({"name": it["name"], "qty": it["qty"]})
 
-    return [{"id": o["id"], "status": o["status"], "items": by_order[o["id"]]} for o in orders]
+    return [
+        {
+            "id": order["id"],
+            "status": order["status"],
+            "created_at": order["created_at"],
+            "items": by_order[order["id"]],
+        }
+        for order in orders
+    ]
 
 
 @app.get("/api/orders/{order_id}", response_model=OrderOut)
 def get_order(order_id: int, conn=Depends(get_db)):
     with conn.cursor() as cur:
-        cur.execute("SELECT id, status FROM orders WHERE id = %s", (order_id,))
+        cur.execute(
+            "SELECT id, status, created_at FROM orders WHERE id = %s",
+            (order_id,),
+        )
         order = cur.fetchone()
         if order is None:
             raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
@@ -126,7 +195,31 @@ def get_order(order_id: int, conn=Depends(get_db)):
         )
         items = cur.fetchall()
 
-    return {"id": order["id"], "status": order["status"], "items": items}
+    return {
+        "id": order["id"],
+        "status": order["status"],
+        "created_at": order["created_at"],
+        "items": items,
+    }
+
+
+@app.patch("/api/orders/{order_id}/status", response_model=OrderStatusOut)
+def update_order_status(
+    order_id: int,
+    status_update: OrderStatusUpdate,
+    conn=Depends(get_db),
+):
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM orders WHERE id = %s", (order_id,))
+        if cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
+
+        cur.execute(
+            "UPDATE orders SET status = %s WHERE id = %s",
+            (status_update.status, order_id),
+        )
+    conn.commit()
+    return {"id": order_id, "status": status_update.status}
 
 
 @app.delete("/api/orders/{order_id}", status_code=204)
