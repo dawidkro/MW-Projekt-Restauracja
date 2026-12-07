@@ -6,9 +6,10 @@ curl -i "http://localhost:8000/health"
 #menu
 curl -i "http://localhost:8000/api/menu"
 
-#dodanie zamowienia POST
+#dodanie zamowienia POST (X-User = kto, trafia do historii zmian)
 curl -i -X POST "http://localhost:8000/api/orders" \
   -H "Content-Type: application/json" \
+  -H "X-User: Obsluga" \
   -d '{
     "items": [
       {"name": "Pizza", "qty": 2},
@@ -22,8 +23,26 @@ curl -i "http://localhost:8000/api/orders"
 #konkretne zamowienie GET pojedynczy zasob
 curl -i "http://localhost:8000/api/orders/1"
 
-#usuniecie zamowienia DELETE 
-curl -i -X DELETE "http://localhost:8000/api/orders/1"
+#zmiana statusu PATCH (nieprzypisane -> w toku)
+curl -i -X PATCH "http://localhost:8000/api/orders/1/status" \
+  -H "Content-Type: application/json" \
+  -H "X-User: Kuchnia" \
+  -d '{"status": "w toku"}'
+
+#usuniecie zamowienia DELETE - miekkie usuwanie, zamowienie trafia do archiwum
+curl -i -X DELETE "http://localhost:8000/api/orders/1" -H "X-User: Kuchnia"
+
+#archiwum (zamowienia usuniete)
+curl -i "http://localhost:8000/api/orders?archived=true"
+
+#historia zmian zamowienia: kto i kiedy dodal, zmienil, usunal
+curl -i "http://localhost:8000/api/orders/1/history"
+
+#polskie znaki w X-User trzeba zakodowac jak w URL (Paweł -> Pawe%C5%82)
+curl -i -X PATCH "http://localhost:8000/api/orders/2/status" \
+  -H "Content-Type: application/json" \
+  -H "X-User: Pawe%C5%82" \
+  -d '{"status": "w toku"}'
 
 #http 400
 curl -i -X POST "http://localhost:8000/api/orders" \
@@ -32,6 +51,16 @@ curl -i -X POST "http://localhost:8000/api/orders" \
 
 #http 404
 curl -i "http://localhost:8000/api/orders/999999"
+
+#http 409 - zmiana statusu zamowienia z archiwum
+curl -i -X PATCH "http://localhost:8000/api/orders/1/status" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "zakończone"}'
+
+#http 422 - niedozwolony status
+curl -i -X PATCH "http://localhost:8000/api/orders/2/status" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "zjedzone"}'
 
 
 
