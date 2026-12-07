@@ -56,6 +56,21 @@ def migrate_orders():
                     "ALTER TABLE orders "
                     "ALTER COLUMN status SET DEFAULT 'nieprzypisane'"
                 )
+            # tabela historii dla bazy zalozonej starszym init.sql (bez down -v)
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS order_history ("
+                " id INT AUTO_INCREMENT PRIMARY KEY,"
+                " order_id INT NOT NULL,"
+                " action VARCHAR(16) NOT NULL,"
+                " field VARCHAR(32) NULL,"
+                " old_value TEXT NULL,"
+                " new_value TEXT NULL,"
+                " changed_by VARCHAR(100) NOT NULL,"
+                " changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+                " KEY order_history_order (order_id, changed_at),"
+                " FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE"
+                ") ENGINE=InnoDB"
+            )
         conn.commit()
     finally:
         conn.close()
