@@ -4,26 +4,34 @@ Jak uruchomić
 ```bash
 git clone https://github.com/dawidkro/MW-Projekt-Restauracja.git
 cd MW-Projekt-Restauracja
-cp .env.example .env        # opcjonalnie: własne hasła (bez .env compose użyje wartości domyślnych)
+cp .env.example .env
+# Wpisz do .env trzy różne sekrety wygenerowane np. przez `openssl rand -hex 32`.
 docker compose up --build
 ```
+Compose wymaga ustawienia `DB_ROOT_PASSWORD`, `DB_PASSWORD` i `GRAFANA_ADMIN_PASSWORD`; nie używa słabych haseł awaryjnych. Plik `.env` jest ignorowany przez Git i powinien zawierać unikalne, lokalne wartości.
 frontend: http://localhost:8501
 backend (API): http://localhost:8000, dokumentacja Swagger: http://localhost:8000/api/docs
+Prometheus: http://localhost:9090
+Grafana: http://localhost:3000 (użytkownik `admin`, hasło z `GRAFANA_ADMIN_PASSWORD` w `.env`)
 Baza tworzy tabele i dane startowe z `backend/init.sql` tylko przy pierwszym starcie (pusty wolumen). Po zmianie `init.sql` trzeba usunąć wolumen:
 ```bash
 docker compose down -v
 docker compose up --build
 ```
+Hasła `DB_ROOT_PASSWORD` i `DB_PASSWORD` są ustawiane przez obraz MariaDB tylko przy inicjalizacji pustego wolumenu. Sama późniejsza zmiana `.env` nie zmieni haseł istniejących kont — trzeba zmienić je również w MariaDB (`ALTER USER`) albo usunąć wolumen, co kasuje dane.
 Architektura
 ```
 przeglądarka ──► frontend (Streamlit, :8501) ──HTTP/JSON──► backend (FastAPI, :8000) ──► db (MariaDB, bez portu)
 ```
 Kontener	Obraz	Port na hoście	Rola
 `frontend`	własny `frontend/Dockerfile` (python:3.12-slim + Streamlit)	8501	dwa widoki: Obsługa i Kuchnia; łączy się tylko z backendem (`BACKEND_URL`)
-`backend`	własny `backend/Dockerfile` (python:3.12-slim + FastAPI)	8000	REST API i walidacja; jedyny kontener, który łączy się z bazą
+`backend`	własny `backend/Dockerfile` (python:3.12-slim + FastAPI)	8000	REST API, walidacja i metryki Prometheus pod `/metrics`; jedyny kontener, który łączy się z bazą
 `db`	oficjalny `mariadb:lts`	brak	dane na nazwanym wolumenie `dbdata`; dostępna dla backendu po nazwie `db` w sieci compose
+`prometheus`	oficjalny `prom/prometheus`	9090	scrapuje metryki backendu co 15 s
+`grafana`	oficjalny `grafana/grafana`	3000	dashboard „Restaurant API” z liczbą żądań/s i p95 czasu odpowiedzi
 Kolejność startu pilnują healthchecki: backend czeka, aż `db` będzie zdrowa (`healthcheck.sh`), a frontend czeka na zdrowy backend (`GET /health`).
 Konfiguracja przez zmienne środowiskowe (plik `.env`, wzór w `.env.example`): `DB_ROOT_PASSWORD`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. Backend dostaje dodatkowo `DB_HOST` i `DB_PORT`, a frontend `BACKEND_URL`.
+Konfiguracja scrapowania Prometheusa i provisioning dashboardu Grafany znajdują się w `monitoring/`. Dane Prometheusa i Grafany są zachowywane w osobnych wolumenach.
 Baza danych
 Schemat i dane startowe: `backend/init.sql`.
 ```
