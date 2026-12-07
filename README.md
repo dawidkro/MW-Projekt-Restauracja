@@ -73,7 +73,7 @@ Wymaganie klienta: „Klient chce wiedzieć kto i kiedy zmienił, dodał lub usu
 - Wpis powstaje w tej samej transakcji co zmiana zamówienia, więc nie ma zmiany bez wpisu.
 - **Kto**: nagłówek `X-User`. Frontend wysyła w nim pole „Kto obsługuje” z panelu bocznego, a gdy jest puste, nazwę widoku (np. `Kuchnia`). Wartość jest zakodowana jak w URL (`Pawe%C5%82`), bo nagłówki HTTP nie przyjmują polskich znaków. Bez nagłówka zapisywane jest `anonim`.
 - **Kiedy**: `changed_at`, czas nadawany przez bazę.
-- Historię jednego zamówienia zwraca `GET /api/orders/{id}/history`, także dla zamówień z archiwum.
+- Historię jednego zamówienia zwraca `GET /api/orders/{id}/history` (także dla zamówień z archiwum), a historię wszystkich zamówień `GET /api/history`.
 
 ## Widoki frontendu
 
@@ -84,10 +84,7 @@ Wymaganie klienta: „Klient chce wiedzieć kto i kiedy zmienił, dodał lub usu
   - „Usuń” przenosi zamówienie do archiwum (`DELETE /api/orders/{id}`),
   - „Historia” otwiera historię zmian tego zamówienia.
 - **Archiwum**: zamówienia usunięte w Kuchni (`GET /api/orders?archived=true`) z godziną złożenia, usunięcia i czasem od złożenia do usunięcia.
-- **Historia**: wybór zamówienia (także z archiwum) i jego historia (`GET /api/orders/{id}/history`) w formie drzewa:
-  - zamówienie (status, data złożenia)
-    - wpis: kiedy · co (dodano / zmieniono / usunięto) · kto
-      - szczegóły zmiany (pozycje albo `status: nieprzypisane → w toku`)
+- **Historia**: tabela zmian posortowana po czasie (najnowsze na górze; kliknięcie nagłówka kolumny zmienia sortowanie) z kolumnami Kiedy, Zamówienie, Akcja (dodano / zmieniono / usunięto), Kto i Szczegóły (pozycje albo `status: nieprzypisane → w toku`). Domyślnie pokazuje wszystkie zamówienia (`GET /api/history`); po wybraniu jednego zamówienia (także z archiwum) tylko jego historię (`GET /api/orders/{id}/history`).
 
 ## API
 
@@ -100,6 +97,7 @@ Format wymiany danych: JSON.
 | GET | `/api/orders` | lista aktywnych zamówień (`?archived=true`: archiwum) | 200, 422 |
 | GET | `/api/orders/{id}` | jedno zamówienie (także z archiwum) | 200, 404, 422 |
 | GET | `/api/orders/{id}/history` | historia zmian zamówienia | 200, 404, 422 |
+| GET | `/api/history` | historia zmian wszystkich zamówień | 200 |
 | POST | `/api/orders` | nowe zamówienie | 201, 400, 422 |
 | PATCH | `/api/orders/{id}/status` | zmiana statusu zamówienia | 200, 404, 409, 422 |
 | DELETE | `/api/orders/{id}` | przeniesienie zamówienia do archiwum (miękkie usuwanie) | 204, 404, 422 |
@@ -171,14 +169,18 @@ Historia zmian zamówienia od najstarszego wpisu (działa też dla zamówień z 
 
 ```json
 [
-  { "id": 4, "action": "dodano", "field": null, "old_value": null, "new_value": "1× Burger, 2× Kawa",
+  { "id": 4, "order_id": 2, "action": "dodano", "field": null, "old_value": null, "new_value": "1× Burger, 2× Kawa",
     "changed_by": "Paweł (Obsługa)", "changed_at": "2026-12-07T13:26:00Z" },
-  { "id": 5, "action": "zmieniono", "field": "status", "old_value": "nieprzypisane", "new_value": "w toku",
+  { "id": 5, "order_id": 2, "action": "zmieniono", "field": "status", "old_value": "nieprzypisane", "new_value": "w toku",
     "changed_by": "Kuchnia", "changed_at": "2026-12-07T13:28:10Z" },
-  { "id": 6, "action": "usunięto", "field": null, "old_value": null, "new_value": null,
+  { "id": 6, "order_id": 2, "action": "usunięto", "field": null, "old_value": null, "new_value": null,
     "changed_by": "Kuchnia", "changed_at": "2026-12-07T13:41:52Z" }
 ]
 ```
+
+### GET /api/history
+
+Historia zmian wszystkich zamówień (także z archiwum) od najnowszego wpisu, w tym samym formacie co `GET /api/orders/{id}/history`. Z tego endpointu korzysta tabela w widoku Historia.
 
 ### GET /health
 

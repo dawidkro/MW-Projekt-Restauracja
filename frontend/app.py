@@ -9,6 +9,7 @@ import streamlit as st
 BACKEND = os.getenv("BACKEND_URL", "http://localhost:8000")  
 API_MENU = BACKEND + "/api/menu"
 API_ORDERS = BACKEND + "/api/orders"
+API_HISTORY = BACKEND + "/api/history"
 ORDER_STATUSES = ("nieprzypisane", "w toku", "zakończone")
 STATUS_LABELS = {
     "nieprzypisane": "Nieprzypisane",
@@ -67,13 +68,6 @@ def sekundy_od(tekst):
     return (datetime.now(timezone.utc) - datetime.fromisoformat(tekst)).total_seconds()
 
 
-def bez_markdown(tekst):
-    # tekst od uzytkownika (np. kto) nie moze psuc formatowania listy
-    for znak in "\\`*_[]#<>|~":
-        tekst = tekst.replace(znak, "\\" + znak)
-    return tekst
-
-
 def opis_zmiany(wpis):
     if wpis["action"] == "dodano":
         return f"pozycje: {wpis['new_value']}"
@@ -82,17 +76,29 @@ def opis_zmiany(wpis):
     return f"{wpis['field']}: {wpis['old_value']} → {wpis['new_value']}"
 
 
-def drzewo_historii(zam, historia):
-    # hierarchia: zamowienie -> wpisy historii (od najstarszego) -> szczegoly zmiany
-    stan = "w archiwum" if zam["deleted_at"] else f"status: {zam['status']}"
-    zlozone = f"{data(zam['created_at']):%d.%m.%Y %H:%M}"
-    linie = [f"- **Zamówienie nr {zam['id']}** ({stan}, złożone {zlozone})"]
-    for wpis in historia:
-        kiedy = f"{data(wpis['changed_at']):%d.%m.%Y %H:%M:%S}"
-        akcja = AKCJE.get(wpis["action"], wpis["action"])
-        linie.append(f"  - {kiedy} · {akcja} · kto: **{bez_markdown(wpis['changed_by'])}**")
-        linie.append(f"    - {opis_zmiany(wpis)}")
-    return "\n".join(linie)
+def tabela_historii(historia):
+    # wpisy historii jako tabela posortowana po czasie - najnowsze na gorze
+    # (klikniecie naglowka kolumny w tabeli zmienia sortowanie)
+    historia = sorted(historia, key=lambda w: (w["changed_at"], w["id"]), reverse=True)
+    wiersze = [
+        {
+            "Kiedy": data(w["changed_at"]),
+            "Zamówienie": w["order_id"],
+            "Akcja": AKCJE.get(w["action"], w["action"]),
+            "Kto": w["changed_by"],
+            "Szczegóły": opis_zmiany(w),
+        }
+        for w in historia
+    ]
+    st.dataframe(
+        wiersze,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Kiedy": st.column_config.DatetimeColumn("Kiedy", format="DD.MM.YYYY HH:mm:ss"),
+            "Zamówienie": st.column_config.NumberColumn("Zamówienie", format="nr %d"),
+        },
+    )
 
 
 def otworz_historie(numer):
@@ -109,21 +115,31 @@ if widok == "Historia":
     aktywne = wyslij("GET", API_ORDERS).json()
     archiwum = wyslij("GET", API_ORDERS, params={"archived": "true"}).json()
     zamowienia = {z["id"]: z for z in aktywne + archiwum}
-    if not zamowienia:
-        st.info("Brak zamówień.")
-        st.stop()
 
-    numery = sorted(zamowienia, reverse=True)  # najnowsze na gorze listy
-    if st.session_state.get("hist_zam") not in numery:
+    WSZYSTKIE = 0  # pierwsza opcja: historia wszystkich zamowien
+    opcje = [WSZYSTKIE] + sorted(zamowienia, reverse=True)  # najnowsze zamowienia wyzej
+    if st.session_state.get("hist_zam") not in opcje:
         st.session_state.pop("hist_zam", None)
     numer = st.selectbox(
         "Zamówienie",
-        numery,
+        opcje,
         key="hist_zam",
-        format_func=lambda n: f"nr {n}" + (" (archiwum)" if zamowienia[n]["deleted_at"] else ""),
+        format_func=lambda n: "wszystkie zamówienia" if n == WSZYSTKIE
+        else f"nr {n}" + (" (archiwum)" if zamowienia[n]["deleted_at"] else ""),
     )
-    historia = wyslij("GET", f"{API_ORDERS}/{numer}/history").json()
-    st.markdown(drzewo_historii(zamowienia[numer], historia))
+
+    if numer == WSZYSTKIE:
+        historia = wyslij("GET", API_HISTORY).json()
+    else:
+        zam = zamowienia[numer]
+        stan = "w archiwum" if zam["deleted_at"] else f"status: {zam['status']}"
+        st.caption(f"Zamówienie nr {numer} · {stan} · złożone {data(zam['created_at']):%d.%m.%Y %H:%M}")
+        historia = wyslij("GET", f"{API_ORDERS}/{numer}/history").json()
+
+    if historia:
+        tabela_historii(historia)
+    else:
+        st.info("Brak wpisów w historii.")
     st.stop()
 
 if widok == "Archiwum":

@@ -142,6 +142,7 @@ class OrderStatusOut(BaseModel):
 
 class HistoryEntry(BaseModel):
     id: int
+    order_id: int
     action: str             # dodano / zmieniono / usunięto
     field: str | None       # zmienione pole, np. status
     old_value: str | None
@@ -304,9 +305,24 @@ def get_order_history(order_id: int, conn=Depends(get_db)):
             raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
 
         cur.execute(
-            "SELECT id, action, field, old_value, new_value, changed_by, changed_at "
+            "SELECT id, order_id, action, field, old_value, new_value, changed_by, changed_at "
             "FROM order_history WHERE order_id = %s ORDER BY changed_at, id",
             (order_id,),
+        )
+        wpisy = cur.fetchall()
+
+    for w in wpisy:
+        w["changed_at"] = utc(w["changed_at"])
+    return wpisy
+
+
+@app.get("/api/history", response_model=list[HistoryEntry])
+def get_history(conn=Depends(get_db)):
+    # historia wszystkich zamowien (takze z archiwum), od najnowszego wpisu
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, order_id, action, field, old_value, new_value, changed_by, changed_at "
+            "FROM order_history ORDER BY changed_at DESC, id DESC"
         )
         wpisy = cur.fetchall()
 

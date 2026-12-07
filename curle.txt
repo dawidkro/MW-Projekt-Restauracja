@@ -38,6 +38,9 @@ curl -i "http://localhost:8000/api/orders?archived=true"
 #historia zmian zamowienia: kto i kiedy dodal, zmienil, usunal
 curl -i "http://localhost:8000/api/orders/1/history"
 
+#historia zmian wszystkich zamowien (od najnowszego wpisu)
+curl -i "http://localhost:8000/api/history"
+
 #polskie znaki w X-User trzeba zakodowac jak w URL (Paweł -> Pawe%C5%82)
 curl -i -X PATCH "http://localhost:8000/api/orders/2/status" \
   -H "Content-Type: application/json" \
