@@ -1,4 +1,4 @@
-fastapi
-uvicorn
-pymysql
-dotenv
+fastapi==0.149.0
+uvicorn==0.54.0
+PyMySQL==1.2.4
+python-dotenv==1.2.4
