@@ -270,7 +270,7 @@ curl -i -X PATCH http://localhost:8000/api/orders/1/status \
 
 ## Użycie AI
 
-### Claude (Opus, Sonnet 5.5)
+### Claude Opus, Sonnet 5.5
 
 - Przygotowanie szkieletu i dopracowanie frontendu w Streamlit (`frontend/app.py`).
 - Stworzenie konfiguracji `docker-compose.yml`.
@@ -284,6 +284,6 @@ curl -i -X PATCH http://localhost:8000/api/orders/1/status \
 
 ### GPT-6 Luna, Claude Opus 5.5
 
-- Weryfikacja zgodności z wymaganiami przed próbą generalną
-- Formatowanie README
-- Konfiguracja Grafany (źródło danych z Prometheusa + dashboard)
+- Weryfikacja zgodności z wymaganiami przed próbą generalną.
+- Formatowanie README.
+- Konfiguracja Grafany (źródło danych z Prometheusa + dashboard).
