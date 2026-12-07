@@ -3,13 +3,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 from typing import Literal
+from urllib.parse import unquote
 
 load_dotenv()  
 
 import os
 import pymysql
 from pymysql.cursors import DictCursor
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 OrderStatus = Literal["nieprzypisane", "w toku", "zakończone"]
@@ -39,6 +40,22 @@ def get_db():
         yield conn
     finally:
         conn.close()
+
+
+def get_user(x_user: str | None = Header(default=None, max_length=300)):
+    # kto wprowadza zmiane: frontend wysyla naglowek X-User (zakodowany jak w URL,
+    # bo naglowki HTTP nie przyjmuja polskich znakow); bez naglowka zapisujemy "anonim"
+    kto = unquote(x_user or "").strip()[:100]
+    return kto or "anonim"
+
+
+def log_change(cur, order_id, action, user, field=None, old=None, new=None):
+    # wpis do historii - w tej samej transakcji co zmiana zamowienia
+    cur.execute(
+        "INSERT INTO order_history (order_id, action, field, old_value, new_value, changed_by) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (order_id, action, field, old, new, user),
+    )
 
 
 def migrate_orders():
@@ -123,6 +140,16 @@ class OrderStatusOut(BaseModel):
     status: OrderStatus
 
 
+class HistoryEntry(BaseModel):
+    id: int
+    action: str             # dodano / zmieniono / usunięto
+    field: str | None       # zmienione pole, np. status
+    old_value: str | None
+    new_value: str | None
+    changed_by: str
+    changed_at: datetime
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     migrate_orders()
@@ -152,7 +179,7 @@ def health():
 
 
 @app.post("/api/orders", response_model=OrderOut, status_code=201)
-def create_order(order: OrderIn, conn=Depends(get_db)):
+def create_order(order: OrderIn, user=Depends(get_user), conn=Depends(get_db)):
     with conn.cursor() as cur:
         for item in order.items:
             cur.execute("SELECT 1 FROM menu WHERE name = %s LIMIT 1", (item.name,))
@@ -170,6 +197,8 @@ def create_order(order: OrderIn, conn=Depends(get_db)):
             "INSERT INTO order_items (order_id, name, qty) VALUES (%s, %s, %s)",
             [(order_id, i.name, i.qty) for i in order.items],
         )
+        pozycje = ", ".join(f"{i.qty}× {i.name}" for i in order.items)
+        log_change(cur, order_id, "dodano", user, new=pozycje)
     conn.commit()
 
     return {
@@ -245,26 +274,49 @@ def get_order(order_id: int, conn=Depends(get_db)):
 def update_order_status(
     order_id: int,
     status_update: OrderStatusUpdate,
+    user=Depends(get_user),
     conn=Depends(get_db),
 ):
     with conn.cursor() as cur:
-        cur.execute("SELECT id, deleted_at FROM orders WHERE id = %s", (order_id,))
+        cur.execute("SELECT id, status, deleted_at FROM orders WHERE id = %s FOR UPDATE", (order_id,))
         order = cur.fetchone()
         if order is None:
             raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
         if order["deleted_at"] is not None:
             raise HTTPException(status_code=409, detail=f"Zamówienie nr {order_id} jest w archiwum")
 
-        cur.execute(
-            "UPDATE orders SET status = %s WHERE id = %s",
-            (status_update.status, order_id),
-        )
+        if order["status"] != status_update.status:  # ten sam status = brak zmiany, brak wpisu
+            cur.execute(
+                "UPDATE orders SET status = %s WHERE id = %s",
+                (status_update.status, order_id),
+            )
+            log_change(cur, order_id, "zmieniono", user, "status", order["status"], status_update.status)
     conn.commit()
     return {"id": order_id, "status": status_update.status}
 
 
+@app.get("/api/orders/{order_id}/history", response_model=list[HistoryEntry])
+def get_order_history(order_id: int, conn=Depends(get_db)):
+    # historia jednego zamowienia od najstarszego wpisu (dziala tez dla archiwum)
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM orders WHERE id = %s", (order_id,))
+        if cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
+
+        cur.execute(
+            "SELECT id, action, field, old_value, new_value, changed_by, changed_at "
+            "FROM order_history WHERE order_id = %s ORDER BY changed_at, id",
+            (order_id,),
+        )
+        wpisy = cur.fetchall()
+
+    for w in wpisy:
+        w["changed_at"] = utc(w["changed_at"])
+    return wpisy
+
+
 @app.delete("/api/orders/{order_id}", status_code=204)
-def delete_order(order_id: int, conn=Depends(get_db)):
+def delete_order(order_id: int, user=Depends(get_user), conn=Depends(get_db)):
     # miekkie usuwanie: zamowienie zostaje w bazie (razem z pozycjami i historia),
     # dostaje tylko date deleted_at i trafia do archiwum
     with conn.cursor() as cur:
@@ -272,10 +324,10 @@ def delete_order(order_id: int, conn=Depends(get_db)):
             "UPDATE orders SET deleted_at = NOW() WHERE id = %s AND deleted_at IS NULL",
             (order_id,),
         )
+        if usuniete == 0:
+            raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
+        log_change(cur, order_id, "usunięto", user)
     conn.commit()
-
-    if usuniete == 0:
-        raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
 
 
 @app.get("/api/menu")
