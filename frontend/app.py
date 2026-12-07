@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import requests
@@ -15,11 +16,19 @@ STATUS_LABELS = {
     "zakończone": "Zakończone",
 }
 STREFA = ZoneInfo("Europe/Warsaw")  # backend zwraca daty w UTC
+AKCJE = {"dodano": "🟢 dodano", "zmieniono": "🟡 zmieniono", "usunięto": "🔴 usunięto"}
+
+
+def kto():
+    # podpis zmian w historii: wpisane imie albo nazwa widoku (Obsługa / Kuchnia)
+    return st.session_state.get("kto", "").strip() or st.session_state.get("widok", "")
 
 
 def wyslij(metoda, url, dane=None, params=None):
+    # X-User zakodowany jak w URL - naglowki HTTP nie przyjmuja polskich znakow
+    naglowki = {"X-User": quote(kto())}
     try:
-        return requests.request(metoda, url, json=dane, params=params, timeout=5)
+        return requests.request(metoda, url, json=dane, params=params, headers=naglowki, timeout=5)
     except requests.RequestException:
         st.error(f"Brak połączenia z backendem ({url})")
         st.stop()
@@ -41,7 +50,63 @@ def data(tekst):
     return datetime.fromisoformat(tekst).astimezone(STREFA)
 
 
-widok = st.sidebar.radio("Widok", ["Obsługa", "Kuchnia", "Archiwum"], horizontal=True)
+def bez_markdown(tekst):
+    # tekst od uzytkownika (np. kto) nie moze psuc formatowania listy
+    for znak in "\\`*_[]#<>|~":
+        tekst = tekst.replace(znak, "\\" + znak)
+    return tekst
+
+
+def opis_zmiany(wpis):
+    if wpis["action"] == "dodano":
+        return f"pozycje: {wpis['new_value']}"
+    if wpis["action"] == "usunięto":
+        return "przeniesiono do archiwum"
+    return f"{wpis['field']}: {wpis['old_value']} → {wpis['new_value']}"
+
+
+def drzewo_historii(zam, historia):
+    # hierarchia: zamowienie -> wpisy historii (od najstarszego) -> szczegoly zmiany
+    stan = "w archiwum" if zam["deleted_at"] else f"status: {zam['status']}"
+    linie = [f"- **Zamówienie nr {zam['id']}** ({stan})"]
+    for wpis in historia:
+        kiedy = f"{data(wpis['changed_at']):%d.%m.%Y %H:%M:%S}"
+        akcja = AKCJE.get(wpis["action"], wpis["action"])
+        linie.append(f"  - {kiedy} · {akcja} · kto: **{bez_markdown(wpis['changed_by'])}**")
+        linie.append(f"    - {opis_zmiany(wpis)}")
+    return "\n".join(linie)
+
+
+def otworz_historie(numer):
+    # callback przycisku "Historia": przelacza widok i wybiera zamowienie
+    st.session_state.widok = "Historia"
+    st.session_state.hist_zam = numer
+
+
+widok = st.sidebar.radio("Widok", ["Obsługa", "Kuchnia", "Archiwum", "Historia"], horizontal=True, key="widok")
+st.sidebar.text_input("Kto obsługuje", key="kto", placeholder=widok, help="Zapisywane w historii zmian. Puste = nazwa widoku.")
+
+if widok == "Historia":
+    st.title("Historia zmian")
+    aktywne = wyslij("GET", API_ORDERS).json()
+    archiwum = wyslij("GET", API_ORDERS, params={"archived": "true"}).json()
+    zamowienia = {z["id"]: z for z in aktywne + archiwum}
+    if not zamowienia:
+        st.info("Brak zamówień.")
+        st.stop()
+
+    numery = sorted(zamowienia, reverse=True)  # najnowsze na gorze listy
+    if st.session_state.get("hist_zam") not in numery:
+        st.session_state.pop("hist_zam", None)
+    numer = st.selectbox(
+        "Zamówienie",
+        numery,
+        key="hist_zam",
+        format_func=lambda n: f"nr {n}" + (" (archiwum)" if zamowienia[n]["deleted_at"] else ""),
+    )
+    historia = wyslij("GET", f"{API_ORDERS}/{numer}/history").json()
+    st.markdown(drzewo_historii(zamowienia[numer], historia))
+    st.stop()
 
 if widok == "Archiwum":
     st.title("Archiwum")
@@ -59,6 +124,7 @@ if widok == "Archiwum":
             )
             for pozycja in zam["items"]:
                 st.write(f"{pozycja['qty']}× {pozycja['name']}")
+            st.button("Historia", key=f"hist-{zam['id']}", on_click=otworz_historie, args=(zam["id"],))
     st.stop()
 
 if widok == "Kuchnia":
@@ -103,7 +169,8 @@ if widok == "Kuchnia":
                             use_container_width=True,
                         ):
                             zmien_status(zam["id"], ORDER_STATUSES[indeks + 1])
-                        if st.button(
+                        usun, historia = st.columns(2)
+                        if usun.button(
                             "Usuń",
                             key=f"usun-{zam['id']}",
                             help="Przenosi zamówienie do archiwum",
@@ -111,6 +178,14 @@ if widok == "Kuchnia":
                         ):
                             wyslij("DELETE", f"{API_ORDERS}/{zam['id']}")
                             st.rerun()
+                        if historia.button(
+                            "Historia",
+                            key=f"hist-{zam['id']}",
+                            on_click=otworz_historie,
+                            args=(zam["id"],),
+                            use_container_width=True,
+                        ):
+                            st.rerun()  # caly skrypt, nie tylko fragment - zeby przelaczyc widok
 
     zamowienia()
     st.stop()  
