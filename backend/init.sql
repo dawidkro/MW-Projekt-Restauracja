@@ -4,7 +4,8 @@ SET time_zone = '+00:00'; -- daty w bazie zawsze w UTC (backend robi to samo prz
 CREATE TABLE IF NOT EXISTS orders (
     id INT AUTO_INCREMENT PRIMARY KEY,
     status VARCHAR(32) NOT NULL DEFAULT 'nieprzypisane',
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMP NULL DEFAULT NULL  -- miękkie usuwanie: NULL = aktywne, data = w archiwum
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS order_items (

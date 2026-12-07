@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from dotenv import load_dotenv
 from typing import Literal
 
@@ -24,7 +24,13 @@ def connect():
         database=os.getenv("DB_NAME", "restaurant"),
         charset="utf8mb4",
         cursorclass=DictCursor,  # wiersze jako slowniki
+        init_command="SET time_zone = '+00:00'",  # NOW() i daty w bazie w UTC
     )
+
+
+def utc(dt):
+    # baza zwraca daty bez strefy (sa w UTC) - dopisujemy strefe, zeby JSON mial "Z" na koncu
+    return dt.replace(tzinfo=timezone.utc) if dt else None
 
 
 def get_db():
@@ -56,6 +62,10 @@ def migrate_orders():
                     "ALTER TABLE orders "
                     "ALTER COLUMN status SET DEFAULT 'nieprzypisane'"
                 )
+            # miekkie usuwanie: NULL = aktywne, data = w archiwum
+            cur.execute("SHOW COLUMNS FROM orders LIKE 'deleted_at'")
+            if cur.fetchone() is None:
+                cur.execute("ALTER TABLE orders ADD COLUMN deleted_at TIMESTAMP NULL DEFAULT NULL")
             # tabela historii dla bazy zalozonej starszym init.sql (bez down -v)
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS order_history ("
@@ -101,6 +111,7 @@ class OrderOut(BaseModel):
     items: list[OrderItem]
     status: OrderStatus
     created_at: datetime
+    deleted_at: datetime | None = None  # None = aktywne, data = przeniesione do archiwum
 
 
 class OrderStatusUpdate(BaseModel):
@@ -165,17 +176,22 @@ def create_order(order: OrderIn, conn=Depends(get_db)):
         "id": order_id,
         "items": [i.model_dump() for i in order.items],
         "status": "nieprzypisane",
-        "created_at": created_at,
+        "created_at": utc(created_at),
     }
 
 
 @app.get("/api/orders", response_model=list[OrderOut])
-def list_orders(conn=Depends(get_db)):
+def list_orders(archived: bool = False, conn=Depends(get_db)):
+    # domyslnie aktywne zamowienia, ?archived=true zwraca archiwum (usuniete)
+    warunek = "deleted_at IS NOT NULL" if archived else "deleted_at IS NULL"
     with conn.cursor() as cur:
-        cur.execute("SELECT id, status, created_at FROM orders ORDER BY id")
+        cur.execute(f"SELECT id, status, created_at, deleted_at FROM orders WHERE {warunek} ORDER BY id")
         orders = cur.fetchall()
 
-        cur.execute("SELECT order_id, name, qty FROM order_items ORDER BY id")
+        cur.execute(
+            "SELECT oi.order_id, oi.name, oi.qty FROM order_items oi "
+            f"JOIN orders o ON o.id = oi.order_id WHERE o.{warunek} ORDER BY oi.id"
+        )
         items = cur.fetchall()
 
     by_order = {o["id"]: [] for o in orders}
@@ -186,36 +202,43 @@ def list_orders(conn=Depends(get_db)):
         {
             "id": order["id"],
             "status": order["status"],
-            "created_at": order["created_at"],
+            "created_at": utc(order["created_at"]),
+            "deleted_at": utc(order["deleted_at"]),
             "items": by_order[order["id"]],
         }
         for order in orders
     ]
 
 
-@app.get("/api/orders/{order_id}", response_model=OrderOut)
-def get_order(order_id: int, conn=Depends(get_db)):
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT id, status, created_at FROM orders WHERE id = %s",
-            (order_id,),
-        )
-        order = cur.fetchone()
-        if order is None:
-            raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
+def fetch_order(cur, order_id):
+    # jedno zamowienie z pozycjami (takze z archiwum) albo 404
+    cur.execute(
+        "SELECT id, status, created_at, deleted_at FROM orders WHERE id = %s",
+        (order_id,),
+    )
+    order = cur.fetchone()
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
 
-        cur.execute(
-            "SELECT name, qty FROM order_items WHERE order_id = %s ORDER BY id",
-            (order_id,),
-        )
-        items = cur.fetchall()
+    cur.execute(
+        "SELECT name, qty FROM order_items WHERE order_id = %s ORDER BY id",
+        (order_id,),
+    )
+    items = cur.fetchall()
 
     return {
         "id": order["id"],
         "status": order["status"],
-        "created_at": order["created_at"],
+        "created_at": utc(order["created_at"]),
+        "deleted_at": utc(order["deleted_at"]),
         "items": items,
     }
+
+
+@app.get("/api/orders/{order_id}", response_model=OrderOut)
+def get_order(order_id: int, conn=Depends(get_db)):
+    with conn.cursor() as cur:
+        return fetch_order(cur, order_id)
 
 
 @app.patch("/api/orders/{order_id}/status", response_model=OrderStatusOut)
@@ -225,9 +248,12 @@ def update_order_status(
     conn=Depends(get_db),
 ):
     with conn.cursor() as cur:
-        cur.execute("SELECT id FROM orders WHERE id = %s", (order_id,))
-        if cur.fetchone() is None:
+        cur.execute("SELECT id, deleted_at FROM orders WHERE id = %s", (order_id,))
+        order = cur.fetchone()
+        if order is None:
             raise HTTPException(status_code=404, detail=f"Nie ma zamówienia nr {order_id}")
+        if order["deleted_at"] is not None:
+            raise HTTPException(status_code=409, detail=f"Zamówienie nr {order_id} jest w archiwum")
 
         cur.execute(
             "UPDATE orders SET status = %s WHERE id = %s",
@@ -239,9 +265,13 @@ def update_order_status(
 
 @app.delete("/api/orders/{order_id}", status_code=204)
 def delete_order(order_id: int, conn=Depends(get_db)):
+    # miekkie usuwanie: zamowienie zostaje w bazie (razem z pozycjami i historia),
+    # dostaje tylko date deleted_at i trafia do archiwum
     with conn.cursor() as cur:
-        # pozycje z order_items usuwa baza (ON DELETE CASCADE)
-        usuniete = cur.execute("DELETE FROM orders WHERE id = %s", (order_id,))
+        usuniete = cur.execute(
+            "UPDATE orders SET deleted_at = NOW() WHERE id = %s AND deleted_at IS NULL",
+            (order_id,),
+        )
     conn.commit()
 
     if usuniete == 0:

@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 import streamlit as st
@@ -13,11 +14,12 @@ STATUS_LABELS = {
     "w toku": "W toku",
     "zakończone": "Zakończone",
 }
+STREFA = ZoneInfo("Europe/Warsaw")  # backend zwraca daty w UTC
 
 
-def wyslij(metoda, url, dane=None):
+def wyslij(metoda, url, dane=None, params=None):
     try:
-        return requests.request(metoda, url, json=dane, timeout=5)
+        return requests.request(metoda, url, json=dane, params=params, timeout=5)
     except requests.RequestException:
         st.error(f"Brak połączenia z backendem ({url})")
         st.stop()
@@ -34,7 +36,30 @@ def zmien_status(order_id, status):
     st.error(f"Nie udało się zmienić statusu zamówienia ({odpowiedz.status_code}).")
 
 
-widok = st.sidebar.radio("Widok", ["Obsługa", "Kuchnia"], horizontal=True)
+def data(tekst):
+    # "2026-12-07T13:26:00Z" z backendu -> datetime w polskiej strefie
+    return datetime.fromisoformat(tekst).astimezone(STREFA)
+
+
+widok = st.sidebar.radio("Widok", ["Obsługa", "Kuchnia", "Archiwum"], horizontal=True)
+
+if widok == "Archiwum":
+    st.title("Archiwum")
+    st.caption("Zamówienia usunięte w widoku Kuchnia. DELETE nie kasuje ich z bazy, tylko przenosi tutaj.")
+
+    lista = wyslij("GET", API_ORDERS, params={"archived": "true"}).json()
+    if not lista:
+        st.info("Archiwum jest puste.")
+    for zam in reversed(lista):  # najnowsze na gorze
+        with st.container(border=True):
+            st.subheader(f"Zamówienie nr {zam['id']}")
+            st.caption(
+                f"Usunięte: {data(zam['deleted_at']):%d.%m.%Y %H:%M:%S} · "
+                f"status przy usunięciu: {STATUS_LABELS.get(zam['status'], zam['status'])}"
+            )
+            for pozycja in zam["items"]:
+                st.write(f"{pozycja['qty']}× {pozycja['name']}")
+    st.stop()
 
 if widok == "Kuchnia":
     st.title("Kuchnia")
@@ -78,6 +103,14 @@ if widok == "Kuchnia":
                             use_container_width=True,
                         ):
                             zmien_status(zam["id"], ORDER_STATUSES[indeks + 1])
+                        if st.button(
+                            "Usuń",
+                            key=f"usun-{zam['id']}",
+                            help="Przenosi zamówienie do archiwum",
+                            use_container_width=True,
+                        ):
+                            wyslij("DELETE", f"{API_ORDERS}/{zam['id']}")
+                            st.rerun()
 
     zamowienia()
     st.stop()  
