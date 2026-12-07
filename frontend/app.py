@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,7 @@ STATUS_LABELS = {
 }
 STREFA = ZoneInfo("Europe/Warsaw")  # backend zwraca daty w UTC
 AKCJE = {"dodano": "🟢 dodano", "zmieniono": "🟡 zmieniono", "usunięto": "🔴 usunięto"}
+ALARM_MIN = 15  # po tylu minutach od zlozenia czas w Kuchni robi sie czerwony
 
 
 def kto():
@@ -50,6 +51,22 @@ def data(tekst):
     return datetime.fromisoformat(tekst).astimezone(STREFA)
 
 
+def czas_trwania(sekundy):
+    # 75 -> "1 min 15 s", 3900 -> "1 h 05 min"
+    sekundy = max(0, int(sekundy))
+    godziny, reszta = divmod(sekundy, 3600)
+    minuty, sek = divmod(reszta, 60)
+    if godziny:
+        return f"{godziny} h {minuty:02d} min"
+    if minuty:
+        return f"{minuty} min {sek:02d} s"
+    return f"{sek} s"
+
+
+def sekundy_od(tekst):
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(tekst)).total_seconds()
+
+
 def bez_markdown(tekst):
     # tekst od uzytkownika (np. kto) nie moze psuc formatowania listy
     for znak in "\\`*_[]#<>|~":
@@ -68,7 +85,8 @@ def opis_zmiany(wpis):
 def drzewo_historii(zam, historia):
     # hierarchia: zamowienie -> wpisy historii (od najstarszego) -> szczegoly zmiany
     stan = "w archiwum" if zam["deleted_at"] else f"status: {zam['status']}"
-    linie = [f"- **Zamówienie nr {zam['id']}** ({stan})"]
+    zlozone = f"{data(zam['created_at']):%d.%m.%Y %H:%M}"
+    linie = [f"- **Zamówienie nr {zam['id']}** ({stan}, złożone {zlozone})"]
     for wpis in historia:
         kiedy = f"{data(wpis['changed_at']):%d.%m.%Y %H:%M:%S}"
         akcja = AKCJE.get(wpis["action"], wpis["action"])
@@ -118,8 +136,10 @@ if widok == "Archiwum":
     for zam in reversed(lista):  # najnowsze na gorze
         with st.container(border=True):
             st.subheader(f"Zamówienie nr {zam['id']}")
+            realizacja = (data(zam["deleted_at"]) - data(zam["created_at"])).total_seconds()
             st.caption(
-                f"Usunięte: {data(zam['deleted_at']):%d.%m.%Y %H:%M:%S} · "
+                f"Złożone: {data(zam['created_at']):%d.%m.%Y %H:%M:%S} · "
+                f"usunięte: {data(zam['deleted_at']):%H:%M:%S} (po {czas_trwania(realizacja)}) · "
                 f"status przy usunięciu: {STATUS_LABELS.get(zam['status'], zam['status'])}"
             )
             for pozycja in zam["items"]:
@@ -149,8 +169,15 @@ if widok == "Kuchnia":
                 for zam in zamowienia_statusu:
                     with st.container(border=True):
                         st.markdown(f"**Zamówienie nr {zam['id']}**")
-                        zlozono = datetime.fromisoformat(zam["created_at"])
-                        st.caption(f"Złożono: {zlozono:%d.%m.%Y %H:%M}")
+                        # czas od zlozenia - odswieza sie razem z lista co 3 s;
+                        # czerwony, gdy niezakonczone zamowienie czeka dluzej niz ALARM_MIN
+                        czeka = sekundy_od(zam["created_at"])
+                        alarm = status != "zakończone" and czeka >= ALARM_MIN * 60
+                        kolor = "red" if alarm else "gray"
+                        st.markdown(
+                            f":{kolor}[⏱ **{czas_trwania(czeka)}** od złożenia "
+                            f"(o {data(zam['created_at']):%H:%M})]"
+                        )
                         for pozycja in zam["items"]:
                             st.write(f"{pozycja['qty']}× {pozycja['name']}")
 
