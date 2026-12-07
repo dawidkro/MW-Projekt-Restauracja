@@ -281,3 +281,9 @@ curl -i -X PATCH http://localhost:8000/api/orders/1/status \
 - Przegląd repozytorium pod kątem wymagań KM3.
 - Wskazanie błędu po commicie `420a681`: odwołanie do zakomentowanej funkcji `lifespan`, przez które backend nie startował.
 - Przygotowanie planu prac i przeredagowanie README.
+
+### GPT-6 Luna, Claude Opus 5.5
+
+- Weryfikacja zgodności z wymaganiami przed próbą generalną
+- Formatowanie README
+- Konfiguracja Grafany (źródło danych z Prometheusa + dashboard)
