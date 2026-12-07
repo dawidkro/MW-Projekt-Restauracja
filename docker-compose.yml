@@ -9,6 +9,8 @@ services:
     volumes:
       - dbdata:/var/lib/mysql
       - ./backend/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    networks:
+      - db-net          # baza widoczna tylko dla backendu
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       start_period: 15s
@@ -26,6 +28,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-apppass}
     ports:
       - "8000:8000"
+    networks:
+      - app-net         # dla frontendu (i port 8000 na hoście)
+      - db-net          # do bazy
     depends_on:
       db:
         condition: service_healthy
@@ -42,9 +47,20 @@ services:
       BACKEND_URL: http://backend:8000
     ports:
       - "8501:8501"
+    networks:
+      - app-net         # tylko do backendu, bazy stąd nie widać
     depends_on:
       backend:
         condition: service_healthy
+
+networks:
+  # frontend <-> backend; przez tę sieć działają porty opublikowane na hoście
+  app-net:
+    driver: bridge
+  # backend <-> baza; internal: bez wyjścia na zewnątrz, frontend nie ma do niej dostępu
+  db-net:
+    driver: bridge
+    internal: true
 
 volumes:
   dbdata:
