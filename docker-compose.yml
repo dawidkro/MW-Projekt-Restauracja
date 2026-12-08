@@ -9,9 +9,14 @@ services:
     volumes:
       - dbdata:/var/lib/mysql
       - ./backend/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    networks:
+      - db-net          # baza widoczna tylko dla backendu
+    restart: on-failure
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      start_period: 15s
+      # pierwsze uruchomienie (tworzenie bazy z init.sql) bywa wolne, np. w Docker Desktop;
+      # błędy w start_period się nie liczą, a pierwszy udany test od razu daje "healthy"
+      start_period: 60s
       interval: 5s
       timeout: 5s
       retries: 10
@@ -26,12 +31,16 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-apppass}
     ports:
       - "8000:8000"
+    networks:
+      - app-net         # dla frontendu (i port 8000 na hoście)
+      - db-net          # do bazy
     depends_on:
       db:
         condition: service_healthy
+    restart: on-failure  # gdyby backend padł przy starcie (np. chwilowy brak bazy), Docker go podniesie
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
-      start_period: 10s
+      start_period: 30s
       interval: 5s
       timeout: 5s
       retries: 10
@@ -42,9 +51,21 @@ services:
       BACKEND_URL: http://backend:8000
     ports:
       - "8501:8501"
+    networks:
+      - app-net         # tylko do backendu, bazy stąd nie widać
     depends_on:
       backend:
         condition: service_healthy
+    restart: on-failure
+
+networks:
+  # frontend <-> backend; przez tę sieć działają porty opublikowane na hoście
+  app-net:
+    driver: bridge
+  # backend <-> baza; internal: bez wyjścia na zewnątrz, frontend nie ma do niej dostępu
+  db-net:
+    driver: bridge
+    internal: true
 
   prometheus:
     image: prom/prometheus:v3.5.0
