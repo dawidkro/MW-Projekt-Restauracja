@@ -43,13 +43,23 @@ python -m pip install -r backend/requirements.txt -r frontend/requirements.txt
 W Windows PowerShell aktywuj środowisko poleceniem `.venv\Scripts\Activate.ps1`.
 Kontenery Docker instalują zależności osobno z plików `backend/requirements.txt` i `frontend/requirements.txt`.
 
+### Testy backendu
+
+Testy endpointów używają testowej bazy SQLite i nie wymagają uruchamiania Docker Compose. Po instalacji zależności uruchom z katalogu repozytorium:
+
+```bash
+python -m pytest backend/tests -v
+```
+
 ### Konfiguracja i uruchomienie
+
+Do lokalnego uruchomienia można użyć haseł domyślnych z `docker-compose.yml`. Do własnej konfiguracji skopiuj plik przykładowy:
 
 ```bash
 cp .env.example .env
 ```
 
-Wygeneruj **trzy różne** wartości poleceniem `openssl rand -hex 32` (uruchom je osobno dla każdego hasła) albo `python -c "import secrets; print(secrets.token_hex(32))"` i wpisz je do `.env`:
+Zalecane jest zastąpienie przykładowych haseł **trzema różnymi** wartościami. Wygeneruj je poleceniem `openssl rand -hex 32` (uruchom je osobno dla każdego hasła) albo `python -c "import secrets; print(secrets.token_hex(32))"` i wpisz do `.env`:
 
 - `DB_ROOT_PASSWORD` — hasło administratora MariaDB,
 - `DB_PASSWORD` — hasło użytkownika aplikacji w MariaDB,
@@ -58,7 +68,7 @@ Wygeneruj **trzy różne** wartości poleceniem `openssl rand -hex 32` (uruchom 
 Zabezpiecz plik i uruchom aplikację:
 
 ```bash
-chmod 600 .env
+[ ! -f .env ] || chmod 600 .env
 docker compose up --build
 ```
 
@@ -72,7 +82,7 @@ Adresy usług:
 | Prometheus | <http://localhost:9090> |
 | Grafana | <http://localhost:3000> |
 
-W Grafanie użytkownik to `admin`; hasło jest wartością `GRAFANA_ADMIN_PASSWORD` z `.env`.
+W Grafanie użytkownik to `admin`; hasło jest wartością `GRAFANA_ADMIN_PASSWORD` z `.env` albo domyślnie `adminpass`.
 
 ## Architektura
 
@@ -86,17 +96,21 @@ W Grafanie użytkownik to `admin`; hasło jest wartością `GRAFANA_ADMIN_PASSWO
 
 Healthcheck serwisu `db` używa `healthcheck.sh` dostarczanego przez obraz MariaDB. Backend ma `depends_on: condition: service_healthy` dla `db`, a frontend i Prometheus — `condition: service_healthy` dla backendu. Endpoint `/health` backendu sprawdza połączenie z bazą; jest dostępny do diagnostyki pod `http://localhost:8000/health`. Grafana zależy od uruchomienia Prometheusa.
 
+Compose rozdziela ruch między sieci `app-net` i `db-net`: frontend, backend i monitoring są w `app-net`, a baza jest dostępna tylko backendowi przez wewnętrzną `db-net`. Przy starcie backend wykonuje migracje zgodności dla starszego schematu bazy, m.in. dodaje brakujące kolumny oraz tabelę historii.
+
 ## Konfiguracja i sekrety
 
-Zmienne konfiguracyjne są opisane w `.env.example`. Wartości przekazywane w pliku `.env`:
+Zmienne konfiguracyjne są opisane w `.env.example`. Plik `.env` jest opcjonalny; bez niego Compose używa poniższych wartości domyślnych:
 
 | Zmienna | Znaczenie |
 |---|---|
-| `DB_ROOT_PASSWORD` | Hasło administratora MariaDB; wymagane. |
+| `DB_ROOT_PASSWORD` | Hasło administratora MariaDB; domyślnie `rootpass`. |
 | `DB_NAME` | Nazwa bazy danych; domyślnie `restaurant`. |
 | `DB_USER` | Użytkownik aplikacji w MariaDB; domyślnie `app`. |
-| `DB_PASSWORD` | Hasło użytkownika aplikacji w MariaDB; wymagane. |
-| `GRAFANA_ADMIN_PASSWORD` | Hasło użytkownika `admin` w Grafanie; wymagane. |
+| `DB_PASSWORD` | Hasło użytkownika aplikacji w MariaDB; domyślnie `apppass`. |
+| `GRAFANA_ADMIN_PASSWORD` | Hasło użytkownika `admin` w Grafanie; domyślnie `adminpass`. |
+
+Domyślne hasła są przeznaczone wyłącznie do lokalnego środowiska demonstracyjnego; przed udostępnieniem usług zmień je w `.env`.
 
 Zobacz: [Quick setup](#quick-setup)
 
@@ -110,16 +124,19 @@ Schemat i dane startowe są zdefiniowane w `backend/init.sql`. Plik inicjalizacy
 
 | Tabela | Najważniejsze kolumny | Relacje |
 |---|---|---|
-| `orders` | `id`, `status`, `created_at` | Jedno zamówienie. Status początkowy: `nieprzypisane`. |
-| `order_items` | `id`, `order_id`, `name`, `qty` | `order_id` wskazuje na `orders.id`; kasowanie zamówienia usuwa jego pozycje kaskadowo. |
+| `orders` | `id`, `status`, `created_at`, `deleted_at` | Jedno zamówienie; `deleted_at` oznacza przeniesienie do archiwum. Status początkowy: `nieprzypisane`. |
+| `order_items` | `id`, `order_id`, `name`, `qty` | `order_id` wskazuje na `orders.id`; trwałe usunięcie zamówienia usuwa pozycje kaskadowo. |
 | `menu` | `id`, `category`, `name` | Pozycje menu pogrupowane w kategorie. |
+| `order_history` | `order_id`, `action`, `field`, `old_value`, `new_value`, `changed_by`, `changed_at` | Historia utworzenia, zmian statusu i przeniesienia zamówienia do archiwum. |
 
-Statusy zamówień: `nieprzypisane`, `w toku`, `zakończone`. `created_at` jest nadawany przez bazę przy utworzeniu zamówienia.
+Statusy zamówień: `nieprzypisane`, `w toku`, `zakończone`. `created_at` jest nadawany przez bazę przy utworzeniu zamówienia. Usuwanie z API jest miękkie: zamówienie i historia pozostają w bazie, a wpisanie daty `deleted_at` przenosi je do archiwum.
 
 ## Widoki frontendu
 
 - **Obsługa** — przegląda menu, buduje koszyk i składa zamówienie.
-- **Kuchnia** — tablica z kolumnami Nieprzypisane, W toku i Zakończone. Strzałki przesuwają zamówienie o jedną kolumnę; karta pokazuje czas utworzenia. Lista odświeża się co 3 sekundy.
+- **Kuchnia** — tablica z kolumnami Nieprzypisane, W toku i Zakończone. Strzałki przesuwają zamówienie o jedną kolumnę; karta pokazuje czas od złożenia i sygnalizuje na czerwono nieukończone zamówienia czekające co najmniej 15 minut. Lista odświeża się co 3 sekundy.
+- **Archiwum** — pokazuje zamówienia przeniesione z kuchni, czas realizacji i status w chwili archiwizacji.
+- **Historia** — pozwala przeglądać wpisy dla wybranego zamówienia lub wszystkich zamówień; zmiany są podpisywane nazwą użytkownika/pola widoku.
 
 ## API
 
@@ -130,13 +147,15 @@ Wymiana danych odbywa się w formacie JSON, z wyjątkiem `/metrics`, który zwra
 | `GET` | `/health` | Stan backendu i połączenia z bazą. | — | `200`, `503` |
 | `GET` | `/metrics` | Metryki HTTP dla Prometheusa. | — | `200` |
 | `GET` | `/api/menu` | Menu pogrupowane według kategorii. | — | `200` |
-| `GET` | `/api/orders` | Lista zamówień posortowana po ID. | — | `200` |
+| `GET` | `/api/orders` | Aktywne zamówienia posortowane po ID; `?archived=true` zwraca archiwum. | — | `200`, `422` |
 | `GET` | `/api/orders/{id}` | Szczegóły zamówienia. | — | `200`, `404`, `422` |
 | `POST` | `/api/orders` | Tworzy zamówienie. | `{"items":[{"name":"Pizza","qty":2}]}` | `201`, `400`, `422` |
-| `PATCH` | `/api/orders/{id}/status` | Zmienia status zamówienia. | `{"status":"w toku"}` | `200`, `404`, `422` |
-| `DELETE` | `/api/orders/{id}` | Usuwa zamówienie i jego pozycje. | — | `204`, `404`, `422` |
+| `PATCH` | `/api/orders/{id}/status` | Zmienia status aktywnego zamówienia. | `{"status":"w toku"}` | `200`, `404`, `409`, `422` |
+| `DELETE` | `/api/orders/{id}` | Przenosi zamówienie do archiwum (miękkie usunięcie). | — | `204`, `404`, `422` |
+| `GET` | `/api/orders/{id}/history` | Historia wskazanego zamówienia, od najstarszego wpisu. | — | `200`, `404`, `422` |
+| `GET` | `/api/history` | Historia wszystkich zamówień, od najnowszego wpisu. | — | `200` |
 
-`POST /api/orders` przyjmuje co najmniej jedną pozycję; `qty` musi być większe od zera, a danie musi istnieć w menu. Dla statusu dozwolone są tylko wartości wymienione w sekcji [Baza danych](#baza-danych). Nieistniejące zamówienie zwraca `404`, a niepoprawne dane `422`.
+`POST /api/orders` przyjmuje co najmniej jedną pozycję; `qty` musi być większe od zera, a danie musi istnieć w menu. Dla statusu dozwolone są tylko wartości wymienione w sekcji [Baza danych](#baza-danych). Nieistniejące zamówienie zwraca `404`, zmiana statusu zamówienia w archiwum `409`, a niepoprawne dane `422`. Opcjonalny nagłówek `X-User` wskazuje osobę zapisującą zmianę; jego brak oznacza `anonim`.
 
 ## Monitoring
 
@@ -287,3 +306,4 @@ curl -i -X PATCH http://localhost:8000/api/orders/1/status \
 - Weryfikacja zgodności z wymaganiami przed próbą generalną.
 - Formatowanie README.
 - Konfiguracja Grafany (źródło danych z Prometheusa + dashboard).
+- Użycie monkeypatch i sztucznej sieci w testach.

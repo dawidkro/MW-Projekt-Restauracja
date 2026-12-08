@@ -58,15 +58,6 @@ services:
         condition: service_healthy
     restart: on-failure
 
-networks:
-  # frontend <-> backend; przez tę sieć działają porty opublikowane na hoście
-  app-net:
-    driver: bridge
-  # backend <-> baza; internal: bez wyjścia na zewnątrz, frontend nie ma do niej dostępu
-  db-net:
-    driver: bridge
-    internal: true
-
   prometheus:
     image: prom/prometheus:v3.5.0
     ports:
@@ -77,6 +68,8 @@ networks:
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
+    networks:
+      - app-net
     depends_on:
       backend:
         condition: service_healthy
@@ -90,8 +83,19 @@ networks:
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana_data:/var/lib/grafana
+    networks:
+      - app-net
     depends_on:
       - prometheus
+
+networks:
+  # frontend <-> backend; przez tę sieć działają porty opublikowane na hoście
+  app-net:
+    driver: bridge
+  # backend <-> baza; internal: bez wyjścia na zewnątrz, frontend nie ma do niej dostępu
+  db-net:
+    driver: bridge
+    internal: true
 
 volumes:
   dbdata:
