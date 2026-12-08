@@ -63,7 +63,7 @@ services:
   grafana:
     image: grafana/grafana:12.1.1
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-adminpass}
     ports:
       - "3000:3000"
     volumes:
