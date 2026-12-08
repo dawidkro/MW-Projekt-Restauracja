@@ -2,10 +2,10 @@ services:
   db:
     image: mariadb:lts
     environment:
-      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpass}
       MARIADB_DATABASE: ${DB_NAME:-restaurant}
       MARIADB_USER: ${DB_USER:-app}
-      MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-apppass}
     volumes:
       - dbdata:/var/lib/mysql
       - ./backend/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
@@ -23,7 +23,7 @@ services:
       DB_PORT: "3306"
       DB_NAME: ${DB_NAME:-restaurant}
       DB_USER: ${DB_USER:-app}
-      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      DB_PASSWORD: ${DB_PASSWORD:-apppass}
     ports:
       - "8000:8000"
     depends_on:
