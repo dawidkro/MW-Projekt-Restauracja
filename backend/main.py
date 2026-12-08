@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dotenv import load_dotenv
+from time import perf_counter
 from typing import Literal
 from urllib.parse import unquote
 
@@ -10,10 +11,21 @@ load_dotenv()
 import os
 import pymysql
 from pymysql.cursors import DictCursor
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 OrderStatus = Literal["nieprzypisane", "w toku", "zakończone"]
+HTTP_REQUESTS = Counter(
+    "restaurant_http_requests",
+    "Total completed HTTP requests.",
+    ("method", "endpoint", "status_code"),
+)
+HTTP_REQUEST_DURATION = Histogram(
+    "restaurant_http_request_duration_seconds",
+    "HTTP request duration in seconds.",
+    ("method", "endpoint"),
+)
 
 
 def connect():
@@ -164,6 +176,26 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def record_http_metrics(request: Request, call_next):
+    if request.url.path == "/metrics":
+        return await call_next(request)
+
+    start_time = perf_counter()
+    response = await call_next(request)
+    duration = perf_counter() - start_time
+    route = request.scope.get("route")
+    endpoint = getattr(route, "path", "unmatched")
+
+    HTTP_REQUESTS.labels(
+        request.method,
+        endpoint,
+        str(response.status_code),
+    ).inc()
+    HTTP_REQUEST_DURATION.labels(request.method, endpoint).observe(duration)
+    return response
+
+
 @app.get("/health")
 def health():
     # backend jest zdrowy gdy zdrowa jest tez baza
@@ -177,6 +209,11 @@ def health():
     except pymysql.MySQLError:
         raise HTTPException(status_code=503, detail="Brak połączenia z bazą danych")
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.post("/api/orders", response_model=OrderOut, status_code=201)
